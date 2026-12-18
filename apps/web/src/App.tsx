@@ -1,11 +1,16 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { Command } from "@forced-damped/contracts";
 import { ResonanceChart } from "./charts/ResonanceChart";
 import { TimeSeriesChart } from "./charts/TimeSeriesChart";
-import { LabControls } from "./controls/LabControls";
+import type { LabActions } from "./controls/actions";
+import { ControlPanel } from "./controls/ControlPanel";
+import { HeaderBar } from "./controls/HeaderBar";
+import { resonanceSearchRange } from "./controls/resonanceSearch";
 import { ReadingsTable } from "./measurements/ReadingsTable";
 import { MassScene, type SceneHandle } from "./scene/MassScene";
 import { useLabStore } from "./state/labStore";
+import { DocsWiki } from "./docs/DocsWiki";
+import { Tour } from "./tour/Tour";
 import { LocalWorkerTransport } from "./transport/LocalWorkerTransport";
 
 const INITIAL_CONFIG = {
@@ -14,93 +19,76 @@ const INITIAL_CONFIG = {
   dampingKgPerS: 0.04,
   strokeM: 0.005,
   frequencyHz: 5,
+  immersionHalfRangeM: 0.04,
 } as const;
 
-type UiCommand =
-  | { type: "init" }
-  | { type: "motor.setFrequency"; frequencyHz: number }
-  | { type: "mass.attach"; massG: number }
-  | { type: "sim.start" }
-  | { type: "sim.pause" }
-  | { type: "sim.reset" }
-  | { type: "measurement.request"; source?: "simulated" | "theoretical" }
-  | { type: "sweep.start" }
-  | { type: "sweep.cancel" }
-  | { type: "sim.setPlaybackRate"; playbackRate: number };
+type EnvelopeKey = "protocolVersion" | "commandId" | "runId";
+type WithoutEnvelope<C> = C extends unknown ? Omit<C, EnvelopeKey> : never;
+/** A protocol command without its envelope. App adds the id and the current run. */
+type CommandBody = WithoutEnvelope<Command>;
 
 export function App() {
   const sceneRef = useRef<SceneHandle>(null);
   const transportRef = useRef<LocalWorkerTransport | null>(null);
   const runIdRef = useRef<string | null>(null);
   const commandSerial = useRef(0);
-  const running = useLabStore((state) => state.running);
   const playbackRate = useLabStore((state) => state.playbackRate);
   const strokeM = useLabStore((state) => state.strokeM);
   const massKg = useLabStore((state) => state.massKg);
+  const immersionHalfRangeM = useLabStore((state) => state.immersionHalfRangeM);
 
-  const send = (body: UiCommand) => {
+  const sendRef = useRef((body: CommandBody) => {
     const transport = transportRef.current;
     if (!transport) {
       return;
     }
     commandSerial.current += 1;
-    const envelope = {
+    // The worker validates every command with the shared Zod schema before applying it.
+    const command = {
       protocolVersion: 1 as const,
       commandId: `ui-${commandSerial.current}`,
       runId: body.type === "init" ? null : runIdRef.current,
-    };
-    let command: Command;
-    switch (body.type) {
-      case "init":
-        command = { ...envelope, type: "init", config: { ...INITIAL_CONFIG } };
-        break;
-      case "motor.setFrequency":
-        command = { ...envelope, type: "motor.setFrequency", frequencyHz: body.frequencyHz };
-        break;
-      case "mass.attach":
-        command = { ...envelope, type: "mass.attach", massG: body.massG };
-        break;
-      case "sim.start":
-        command = { ...envelope, type: "sim.start" };
-        break;
-      case "sim.pause":
-        command = { ...envelope, type: "sim.pause" };
-        break;
-      case "sim.reset":
-        command = { ...envelope, type: "sim.reset" };
-        break;
-      case "measurement.request":
-        command = {
-          ...envelope,
-          type: "measurement.request",
-          source: body.source ?? "simulated",
-        };
-        break;
-      case "sweep.start":
-        command = {
-          ...envelope,
-          type: "sweep.start",
-          frequencyStartHz: 1,
-          frequencyStopHz: 10,
-          stepHz: 0.5,
-        };
-        break;
-      case "sweep.cancel":
-        command = { ...envelope, type: "sweep.cancel" };
-        break;
-      case "sim.setPlaybackRate":
-        command = { ...envelope, type: "sim.setPlaybackRate", playbackRate: body.playbackRate };
-        break;
-      default: {
-        const unreachable: never = body;
-        return unreachable;
-      }
-    }
+      ...body,
+    } as Command;
     transport.send(command);
-  };
+  });
+
+  const actions = useMemo<LabActions>(() => {
+    const send = (body: CommandBody) => sendRef.current(body);
+    return {
+      start: () => send({ type: "sim.start" }),
+      pause: () => send({ type: "sim.pause" }),
+      reset: () => send({ type: "sim.reset" }),
+      setMotor: (enabled) => send({ type: "motor.setEnabled", enabled }),
+      setPlayback: (playbackRate) => send({ type: "sim.setPlaybackRate", playbackRate }),
+      setFrequency: (frequencyHz) => send({ type: "motor.setFrequency", frequencyHz }),
+      attachMass: (massG) => send({ type: "mass.attach", massG }),
+      patch: (patch) => send({ type: "config.patch", patch: { ...patch } }),
+      measure: () => send({ type: "measurement.request", source: "simulated" }),
+      formulaPoint: () => send({ type: "measurement.request", source: "theoretical" }),
+      sweep: ({ fromHz, toHz, stepHz }) => {
+        useLabStore.getState().noteSweepRequest({ kind: "sweep", fromHz, toHz });
+        send({ type: "sweep.start", frequencyStartHz: fromHz, frequencyStopHz: toHz, stepHz });
+      },
+      findResonance: () => {
+        const state = useLabStore.getState();
+        const range = resonanceSearchRange(state.massKg, state.stiffnessNpm);
+        state.noteSweepRequest({ kind: "resonance", fromHz: range.fromHz, toHz: range.toHz });
+        send({
+          type: "sweep.start",
+          frequencyStartHz: range.fromHz,
+          frequencyStopHz: range.toHz,
+          stepHz: range.stepHz,
+          refine: range.refine,
+        });
+      },
+      cancelSweep: () => send({ type: "sweep.cancel" }),
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
+    const send = sendRef.current;
     const transport = new LocalWorkerTransport();
     transportRef.current = transport;
     const stopFailure = transport.onFailure((message) => {
@@ -113,37 +101,72 @@ export function App() {
       if ("runId" in event && event.runId) {
         runIdRef.current = event.runId;
       }
-      if (event.type === "state.snapshot") {
-        sceneRef.current?.pushSnapshot(event);
-        return;
-      }
-      if (event.type === "samples.batch") {
-        useLabStore.getState().noteSamples(event);
-        return;
-      }
-      if (event.type === "run.status") {
-        useLabStore.getState().noteStatus(event);
-        return;
-      }
-      if (event.type === "measurement.ready") {
-        useLabStore.getState().noteMeasurement(event);
-        return;
-      }
-      if (event.type === "sweep.progress") {
-        useLabStore.getState().noteSweep(event);
-        return;
-      }
-      if (event.type === "error") {
-        useLabStore.getState().noteError(event.message);
+      const store = useLabStore.getState();
+      switch (event.type) {
+        case "state.snapshot":
+          sceneRef.current?.pushSnapshot(event);
+          store.noteSettling(event.settlingStatus);
+          return;
+        case "samples.batch":
+          store.noteSamples(event);
+          return;
+        case "run.status":
+          store.noteStatus(event);
+          return;
+        case "measurement.ready":
+          store.noteMeasurement(event);
+          return;
+        case "sweep.progress": {
+          const resume = event.done && store.resumeAfterSweep;
+          store.noteSweep(event);
+          if (resume) {
+            useLabStore.setState({ resumeAfterSweep: false });
+            send({ type: "sim.start" });
+          }
+          return;
+        }
+        case "error":
+          store.noteError(event.message);
+          return;
+        default:
+          return;
       }
     });
     const onVisibility = () => {
-      if (document.hidden && runIdRef.current) {
+      if (document.hidden && runIdRef.current && useLabStore.getState().running) {
         send({ type: "sim.pause" });
-        useLabStore.getState().noteNotice("Paused because this tab was hidden. Press Start to continue.");
+        useLabStore
+          .getState()
+          .noteNotice("Paused because this tab was hidden. Press Start to continue.");
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
+    // Demo shortcuts. Ignored while typing, and when a button or slider has focus, so Space
+    // still presses the focused control.
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        document.body.dataset.tour === "open" ||
+        document.body.dataset.docs === "open" ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        (target && target.closest("input, textarea, select, button, summary, [contenteditable]"))
+      ) {
+        return;
+      }
+      const state = useLabStore.getState();
+      if (!state.ready || state.sweep) {
+        return;
+      }
+      if (event.key === " ") {
+        event.preventDefault();
+        send({ type: state.running ? "sim.pause" : "sim.start" });
+      } else if (event.key === "m" || event.key === "M") {
+        send({ type: "measurement.request", source: "simulated" });
+      }
+    };
+    window.addEventListener("keydown", onKey);
     void transport
       .connect()
       .then(() => {
@@ -151,18 +174,19 @@ export function App() {
           return;
         }
         useLabStore.getState().setConnected(true);
-        send({ type: "init" });
+        send({ type: "init", config: { ...INITIAL_CONFIG } });
       })
       .catch((error: unknown) => {
         if (!cancelled) {
-          useLabStore.getState().noteError(
-            error instanceof Error ? error.message : "The worker did not start",
-          );
+          useLabStore
+            .getState()
+            .noteError(error instanceof Error ? error.message : "The worker did not start");
         }
       });
     return () => {
       cancelled = true;
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("keydown", onKey);
       stopFailure();
       unsubscribe();
       transport.close();
@@ -173,33 +197,25 @@ export function App() {
   }, []);
 
   return (
-    <main className="bench" data-paused={running ? "false" : "true"}>
-      <header className="nav">
-        <div className="nav-brand">
-          <h1>Forced damped bench</h1>
-          <p>Provisional model, not calibrated. Support Y cos(θ), damping −bv.</p>
-        </div>
-        <LabControls
-          onSetFrequency={(frequencyHz) => send({ type: "motor.setFrequency", frequencyHz })}
-          onAttach={(massG) => send({ type: "mass.attach", massG })}
-          onStart={() => send({ type: "sim.start" })}
-          onPause={() => send({ type: "sim.pause" })}
-          onReset={() => send({ type: "sim.reset" })}
-          onMeasure={() => send({ type: "measurement.request", source: "simulated" })}
-          onTheoretical={() => send({ type: "measurement.request", source: "theoretical" })}
-          onSweepStart={() => send({ type: "sweep.start" })}
-          onSweepCancel={() => send({ type: "sweep.cancel" })}
-          onPlayback={(playbackRate) => send({ type: "sim.setPlaybackRate", playbackRate })}
+    <main className="bench">
+      <HeaderBar />
+      <ControlPanel actions={actions} />
+      <section className="scene-column" aria-label="Apparatus">
+        <MassScene
+          ref={sceneRef}
+          playbackRate={playbackRate}
+          strokeM={strokeM}
+          massKg={massKg}
+          immersionHalfRangeM={immersionHalfRangeM}
         />
-      </header>
-      <div className="stage">
-        <MassScene ref={sceneRef} playbackRate={playbackRate} strokeM={strokeM} massKg={massKg} />
-        <div className="graph-stack">
-          <TimeSeriesChart />
-          <ResonanceChart />
-        </div>
+      </section>
+      <div className="graph-stack">
+        <TimeSeriesChart />
+        <ResonanceChart />
       </div>
       <ReadingsTable />
+      <Tour />
+      <DocsWiki />
     </main>
   );
 }
