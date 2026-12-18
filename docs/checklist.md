@@ -43,10 +43,29 @@ Estimates in the specification are not commitments. This checklist is the scope 
 - [x] Offline sweep (1–10 Hz UI preset) that does not invent manual points.
 - [x] uPlot 1.6.32 for charts.
 
+## Phase 3b — ruler, resonance, water, damping
+
+- [x] Ruler at 0.5 mm, peak pointers from solver samples, 5× magnifier at 0.1 mm.
+- [x] Interpolated period extremes in the engine reading.
+- [x] **Find fr and Amax**: refined offline sweep, parabola peak, bracket warning, formula comparison.
+- [x] Adjustable water level drives `immersionValid` and the drawn surface together.
+- [x] Water damping `b` control with ζ and a no-peak note.
+- [x] Readings scan the recent span only; sweeps are time-sliced and cancel within one advance.
+
+## Phase 3c — interface pass for teaching and research
+
+- [x] Control panel with every spec control: motor on/off, frequency slider plus typed value, custom mass, k, Y, b, water, 0.1×/0.25×/1×. Units on every control.
+- [x] Top bar with run and settling state and steady model-validity warnings.
+- [x] Readings with method, times, setup, filter, clear, and safe CSV. Live and sweep rows kept apart.
+- [x] Chart legend and PNG export.
+- [x] Every sweep settles 20 m/b. Sweep amplitudes within 0.01 % of the formula, 0.5–50 Hz, five setups.
+- [x] Space / M shortcuts. Layout checked at 1600, 1280, and 390 px wide.
+- [x] Guided story tour on first load, with skip, back, continue, replay, and a remembered show-next-time choice.
+
 ## Phase 4 — acceptance and deployment (not this slice)
 
 - [ ] Playwright on desktop and a narrow viewport.
-- [ ] Keyboard pass beyond native inputs.
+- [ ] Keyboard pass beyond native inputs. (Space / M shortcuts done; full audit still open.)
 - [ ] Static build served over HTTP, including an airplane-mode check.
 - [ ] Document the hosting choice. Do not claim `file://` works.
 

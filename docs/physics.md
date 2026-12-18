@@ -151,14 +151,22 @@ Catch-up is bounded. One `advance(hostDt)` adds at most `0.25` s of simulation t
 These lengths are not from a lab manual:
 
 - equilibrium spring length `0.20` m (the static submerged length, already including the cancelled weight)
-- fully submerged only while `|x| <= 0.05` m
+- fully submerged only while `|x| <= immersionHalfRangeM` (default `0.05` m; see [Water level](#water-level))
 
 Flags on every snapshot:
 
-- `immersionValid` is true only when `|x| <= 0.05` m
+- `immersionValid` is true only when `|x| <= immersionHalfRangeM`
 - `geometryValid` is false when the spring/string would be slack: `x - q < -0.20` m. The instantaneous length implied by the model is `0.20 + (x - q)` metres. Negative length is invalid geometry.
 
 Flags do not push the mass back and do not change the derivative. `springExtensionM` on a snapshot is `x - q`, the extension relative to the static-equilibrium length. `dampingForceN` is `-b*v`.
+
+## Water level
+
+`immersionHalfRangeM` is how far the mass may move up or down from equilibrium and stay fully under water. The page calls it the water level and draws the surface where the top of the hanging mass is at `x = -immersionHalfRangeM`, so the drawing and `immersionValid` agree. The page starts at `0.04` m, which covers the illustrative peak amplitude of about `0.0396` m, and offers `0.005..0.05` m. The engine accepts `(0, 1]` m.
+
+The water level is a flag, not a force. It does not change `b`, buoyancy, or the derivative: while the mass is fully submerged, a deeper tank does not change the linear model. Editing it keeps `runId`, `x`, `v`, `theta`, `t`, and the measurement epoch, and increments `configRevision`.
+
+Damping `b` is the separate "water damping" control. Editing it follows the mass/`k`/`b` new-run policy above.
 
 ## `f = 0`
 
@@ -178,7 +186,7 @@ For `f > 0` and `b > 0`, with the motor enabled:
 
 1. Wait until simulation time since the current measurement epoch is at least `5/(zeta*omega0)`. That wait equals `10*m/b`.
 2. Split later samples into successive drive periods `1/f`.
-3. Each period amplitude is `(max x - min x) / 2`.
+3. Each period amplitude is `(max x - min x) / 2`. The extreme sample of each period is refined with the vertex of the parabola through it and its two neighbours (equal spacing only, and never by more than the neighbour spread). Without that, a 5 Hz peak read at 1 ms steps is low by up to about `1e-4` of the amplitude, and a peak at 100 steps per period by up to about `5e-4`.
 4. `settled` becomes true when three consecutive period amplitudes agree within 1% (the spread from the smallest to the largest is under 1% of the largest).
 5. The reported oscillation amplitude is the mean of those three period amplitudes. `offsetM` is the mean of `x` over the last of those periods.
 
@@ -186,9 +194,17 @@ For `b = 0` and `f > 0`, including exact resonance, `settled` stays false. The r
 
 For `f = 0`, use the static-offset rule above. There is no cycle amplitude.
 
+Readings scan only the samples in the last three periods (or the 0.25 s still check). They do not copy the 65536-sample history, so a snapshot costs the same after a minute of running as at the start. An offline settle checks the reading only after the wait in step 1, and then four times per drive period.
+
 The solver retains at most 65536 recent samples. Very low frequencies whose last three periods do not fit are reported as not settled rather than guessed. The illustrative tests sit near `fr` and at 50 Hz, where the buffer holds the window.
 
 Changing frequency or stroke starts a new measurement epoch without a new `runId`. Changing mass, `k`, or `b`, or sending `sim.reset`, starts a new run and clears samples.
+
+## Resonance search
+
+The page's **Find fr and Amax** action sends `sweep.start` over `0.5*f0..1.5*f0` (clipped to the motor range) with 20 intervals and `refine: 2`, so the finest spacing is a thousandth of `f0`. Every point is a settled solver reading from rest on a throwaway experiment, with the wait raised to `20*m/b` (leftover transient `e^-10`; every sweep uses this wait) because neighbouring amplitudes near the peak differ by less than the default `e^-5` transient. `f0` only places the search; the formula `fr` is shown beside the measured value for comparison and is not used to pick the answer.
+
+With the illustrative constants the search reports `fr = 5.0127 Hz` and `Amax = 39.607 mm` against the formula's `5.012749 Hz` and `39.608 mm`. When `zeta >= 1/sqrt(2)` the highest reading is at the low edge of the search, `bracketed` is false, and the page says there is no peak in the range.
 
 ## What this file does not claim
 

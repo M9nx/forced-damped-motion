@@ -59,14 +59,15 @@ The worker also accepts an adapter-local tick that is not a `Command` and not a 
     "strokeM": 0.005,
     "frequencyHz": 5,
     "frequencyMinHz": 0,
-    "frequencyMaxHz": 50
+    "frequencyMaxHz": 50,
+    "immersionHalfRangeM": 0.04
   }
 }
 ```
 
-`frequencyMinHz` and `frequencyMaxHz` are optional and default to `0` and `50`. A second `init` starts a new run with the new configuration. The optional test-only initial displacement is not a field on this command.
+`frequencyMinHz` and `frequencyMaxHz` are optional and default to `0` and `50`. `immersionHalfRangeM` is the water band (see [Water level](physics.md#water-level)); optional, default `0.05`, accepted inside `(0, 1]` m. A second `init` starts a new run with the new configuration. The optional test-only initial displacement is not a field on this command.
 
-`config.patch` — partial object, at least one of `massKg`, `stiffnessNpm`, `dampingKgPerS`, `strokeM`, `frequencyHz`. Policies are in `docs/physics.md`. The merged configuration is validated before any field changes.
+`config.patch` — partial object, at least one of `massKg`, `stiffnessNpm`, `dampingKgPerS`, `strokeM`, `frequencyHz`, `immersionHalfRangeM`. Policies are in `docs/physics.md`. The merged configuration is validated before any field changes.
 
 `motor.setFrequency` — `{ "frequencyHz": 50 }`. In-range values are stored unchanged.
 
@@ -80,7 +81,7 @@ The worker also accepts an adapter-local tick that is not a `Command` and not a 
 
 `measurement.request` — `{ "source": "simulated" }` or `"theoretical"`. `source` may be omitted and then defaults to `simulated`. `"manual"` is rejected: manual rows are recorded in the UI table. `"theoretical"` returns the analytical amplitude for the current config and does not move the live mass.
 
-`sweep.start` — `{ "frequencyStartHz": 1, "frequencyStopHz": 10, "stepHz": 0.5 }`. Runs offline on throwaway experiments, one frequency per host advance, while the live run stays paused. Emits simulated `measurement.ready` and `sweep.progress` for each point. Cap 401 points. Does not invent manual readings.
+`sweep.start` — `{ "frequencyStartHz": 1, "frequencyStopHz": 10, "stepHz": 0.5, "refine": 2 }`. Runs offline on throwaway experiments while the live run stays paused. Each host advance integrates at most 20 000 RK4 steps of sweep work, so a slow point spans several advances and `sweep.cancel` takes effect within one advance. `refine` is optional, an integer `0..3`, default `0`. Each refinement level re-samples ±1 step around the highest settled reading of the previous level at a tenth of the spacing, and every sweep point settles for `20*m/b` (leftover transient `e^-10`) instead of the `10*m/b` used for a live reading. Readings already taken at a frequency are reused. Emits simulated `measurement.ready` and `sweep.progress` for each point. Cap 401 points. Does not invent manual readings.
 
 `sweep.cancel` — sets a cancel flag; the next advance finishes the sweep with `cancelled: true`.
 
@@ -213,6 +214,23 @@ Downsampled solver samples (`t`, mass `x`, support `q`) for plots. Cap 480 point
 }
 ```
 
+With refinement, `total` grows as each level is planned, and `index` counts points across levels.
+
+The `done: true` event also carries `peak`, or `null` when no point settled:
+
+```json
+"peak": {
+  "frequencyHz": 5.01274,
+  "amplitudeM": 0.039607,
+  "sampleFrequencyHz": 5.0123,
+  "sampleAmplitudeM": 0.039606,
+  "resolutionHz": 0.0025,
+  "bracketed": true
+}
+```
+
+`sampleFrequencyHz` / `sampleAmplitudeM` are the highest settled simulated reading. `frequencyHz` / `amplitudeM` are the vertex of the parabola through it and its two neighbours, kept within half a step of the sample. `resolutionHz` is the finest spacing. `bracketed` is false when the highest reading was at an edge of any level, so it is not shown as a resonance peak. A cancelled sweep reports `peak: null`.
+
 `done: true` closes the sweep. Intermediate points also emit `measurement.ready` with `source: "simulated"`.
 
 `run.status`
@@ -231,13 +249,14 @@ Downsampled solver samples (`t`, mass `x`, support `q`) for plots. Cap 480 point
   "massKg": 0.01,
   "stiffnessNpm": 10,
   "dampingKgPerS": 0.04,
-  "strokeM": 0.005
+  "strokeM": 0.005,
+  "immersionHalfRangeM": 0.04
 }
 ```
 
 `status` is `running`, `paused`, or `reset`. Init leaves the session paused and emits `run.status` plus a snapshot at `t = 0`. `sim.reset` emits `reset` and then the session remains paused if it was paused, or keeps running if it was running. The following snapshot is the restored initial state.
 
-The status event echoes `massKg`, `stiffnessNpm`, `dampingKgPerS`, commanded `strokeM`, `frequencyHz`, `motorEnabled`, and `playbackRate`. `strokeM` is the command. The snapshot `anchorM` is the ramped support position, which can differ from `strokeM` during the 0.25 s stroke ramp.
+The status event echoes `massKg`, `stiffnessNpm`, `dampingKgPerS`, commanded `strokeM`, `immersionHalfRangeM`, `frequencyHz`, `motorEnabled`, and `playbackRate`. `strokeM` is the command. The snapshot `anchorM` is the ramped support position, which can differ from `strokeM` during the 0.25 s stroke ramp.
 
 ## Rate, size, and stale state
 
