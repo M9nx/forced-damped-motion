@@ -4,6 +4,11 @@ export interface SolverSample {
   q: number;
 }
 
+/**
+ * Fixed-capacity history of solver samples, oldest first.
+ * Sample times must be non-decreasing between clears; windowed reads rely on that
+ * to find their start by binary search instead of copying the whole buffer.
+ */
 export class SampleRing {
   private readonly buffer: SolverSample[] = [];
   private head = 0;
@@ -41,24 +46,45 @@ export class SampleRing {
     this.head = (this.head + 1) % this.capacity;
   }
 
-  values(): SolverSample[] {
-    const out: SolverSample[] = [];
+  /** Sample at logical index (0 = oldest). The returned object is live: do not keep it. */
+  at(index: number): SolverSample | undefined {
+    if (index < 0 || index >= this.count) {
+      return undefined;
+    }
     if (this.count < this.capacity) {
-      for (let index = 0; index < this.count; index += 1) {
-        const sample = this.buffer[index];
-        if (sample) {
-          out.push({ t: sample.t, x: sample.x, q: sample.q });
-        }
-      }
-      return out;
+      return this.buffer[index];
     }
-    for (let index = 0; index < this.capacity; index += 1) {
-      const sample = this.buffer[(this.head + index) % this.capacity];
+    return this.buffer[(this.head + index) % this.capacity];
+  }
+
+  /** Logical index of the first sample with `t >= tStart`, or `size` when none. */
+  firstIndexAtOrAfter(tStart: number): number {
+    let low = 0;
+    let high = this.count;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      const sample = this.at(middle);
+      if (sample && sample.t < tStart) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
+
+  /** Visit samples with `t >= tStart`, oldest first, without allocating copies. */
+  forEachSince(tStart: number, visit: (t: number, x: number, q: number) => void): void {
+    for (let index = this.firstIndexAtOrAfter(tStart); index < this.count; index += 1) {
+      const sample = this.at(index);
       if (sample) {
-        out.push({ t: sample.t, x: sample.x, q: sample.q });
+        visit(sample.t, sample.x, sample.q);
       }
     }
-    return out;
+  }
+
+  values(): SolverSample[] {
+    return this.copyFrom(0);
   }
 
   /** Evenly spaced subset for plot transport. Never invents values. */
@@ -68,14 +94,22 @@ export class SampleRing {
 
   /** Recent samples only, then decimated. Stretching the whole history aliases a 5 Hz wave. */
   trailing(spanSec: number, maxPoints: number): SolverSample[] {
-    const all = this.values();
-    const last = all[all.length - 1];
+    const last = this.at(this.count - 1);
     if (!last || !(spanSec > 0)) {
-      return decimate(all, maxPoints);
+      return decimate(this.values(), maxPoints);
     }
-    const start = last.t - spanSec;
-    const slice = all.filter((sample) => sample.t >= start);
-    return decimate(slice, maxPoints);
+    return decimate(this.copyFrom(this.firstIndexAtOrAfter(last.t - spanSec)), maxPoints);
+  }
+
+  private copyFrom(start: number): SolverSample[] {
+    const out: SolverSample[] = [];
+    for (let index = start; index < this.count; index += 1) {
+      const sample = this.at(index);
+      if (sample) {
+        out.push({ t: sample.t, x: sample.x, q: sample.q });
+      }
+    }
+    return out;
   }
 }
 

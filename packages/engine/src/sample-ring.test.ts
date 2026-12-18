@@ -35,3 +35,19 @@ describe("sample ring", () => {
     ]);
   });
 });
+
+describe("sample ring spans", () => {
+  it("finds a time span after the buffer wraps, without copying it", () => {
+    const ring = new SampleRing(4);
+    for (let index = 0; index < 10; index += 1) {
+      ring.push(index, index * 2, 0);
+    }
+    expect(ring.firstIndexAtOrAfter(7.5)).toBe(2);
+    const seen: number[] = [];
+    ring.forEachSince(7, (t) => seen.push(t));
+    expect(seen).toEqual([7, 8, 9]);
+    expect(ring.trailing(1.5, 10).map((sample) => sample.t)).toEqual([8, 9]);
+    expect(ring.at(0)?.t).toBe(6);
+    expect(ring.at(4)).toBeUndefined();
+  });
+});
