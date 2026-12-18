@@ -17,6 +17,7 @@ const base: OscillatorSpec = {
   frequencyHz: 5,
   frequencyMinHz: 0,
   frequencyMaxHz: 50,
+  immersionHalfRangeM: 0.05,
 };
 
 function withZeta(zeta: number): OscillatorSpec {

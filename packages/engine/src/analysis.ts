@@ -6,7 +6,14 @@ export interface OscillatorSpec {
   frequencyHz: number;
   frequencyMinHz: number;
   frequencyMaxHz: number;
+  /** Provisional full-submersion half-range: how far the mass may move before it leaves the water. */
+  immersionHalfRangeM: number;
 }
+
+/** Default water band, the provisional value used before the water level became adjustable. */
+export const DEFAULT_IMMERSION_HALF_RANGE_M = 0.05;
+/** Upper bound for the water band. It only sets a flag, so the bound is a sanity limit. */
+export const MAX_IMMERSION_HALF_RANGE_M = 1;
 
 export const MIN_STABLE_DT_SEC = 1e-6;
 
@@ -45,7 +52,10 @@ export function resonancePeakHz(
  * Steady absolute amplitude of x. Null when the denominator vanishes
  * (undamped motion at f0), never Infinity.
  */
-export function steadyAmplitudeM(spec: OscillatorSpec): number | null {
+export function steadyAmplitudeM(
+  spec: Pick<OscillatorSpec, "massKg" | "stiffnessNpm" | "dampingKgPerS" | "strokeM" | "frequencyHz"> &
+    Partial<OscillatorSpec>,
+): number | null {
   const omega0 = Math.sqrt(spec.stiffnessNpm / spec.massKg);
   const omega = 2 * spec.frequencyHz * Math.PI;
   if (spec.dampingKgPerS === 0 && Math.abs(omega - omega0) <= 1e-9 * omega0) {
@@ -104,6 +114,13 @@ export function rejectConfig(spec: OscillatorSpec): string | null {
   ) {
     return `frequencyHz is outside ${spec.frequencyMinHz}..${spec.frequencyMaxHz}`;
   }
+  if (
+    !Number.isFinite(spec.immersionHalfRangeM) ||
+    !(spec.immersionHalfRangeM > 0) ||
+    spec.immersionHalfRangeM > MAX_IMMERSION_HALF_RANGE_M
+  ) {
+    return `immersionHalfRangeM must be inside (0, ${MAX_IMMERSION_HALF_RANGE_M}]`;
+  }
   const dt = chooseDt(spec);
   if (!(dt >= MIN_STABLE_DT_SEC)) {
     return "configuration needs a step below 1e-6 s and is unsupported";
@@ -119,6 +136,7 @@ export function resolveSpec(input: {
   frequencyHz: number;
   frequencyMinHz?: number;
   frequencyMaxHz?: number;
+  immersionHalfRangeM?: number;
 }): OscillatorSpec {
   return {
     massKg: input.massKg,
@@ -128,5 +146,6 @@ export function resolveSpec(input: {
     frequencyHz: input.frequencyHz,
     frequencyMinHz: input.frequencyMinHz ?? 0,
     frequencyMaxHz: input.frequencyMaxHz ?? 50,
+    immersionHalfRangeM: input.immersionHalfRangeM ?? DEFAULT_IMMERSION_HALF_RANGE_M,
   };
 }
