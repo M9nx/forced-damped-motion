@@ -26,6 +26,7 @@ export const initConfigSchema = z.strictObject({
   frequencyHz: z.number(),
   frequencyMinHz: z.number().optional(),
   frequencyMaxHz: z.number().optional(),
+  immersionHalfRangeM: z.number().optional(),
 });
 
 const envelope = {
@@ -49,6 +50,7 @@ export const commandSchema = z.discriminatedUnion("type", [
       dampingKgPerS: z.number().optional(),
       strokeM: z.number().optional(),
       frequencyHz: z.number().optional(),
+      immersionHalfRangeM: z.number().optional(),
     }),
   }),
   z.strictObject({
@@ -103,6 +105,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     frequencyStartHz: z.number(),
     frequencyStopHz: z.number(),
     stepHz: z.number(),
+    refine: z.number().int().min(0).max(3).optional(),
   }),
   z.strictObject({
     ...envelope,
@@ -181,6 +184,17 @@ export const sweepProgressSchema = z.strictObject({
   settled: z.boolean(),
   done: z.boolean(),
   cancelled: z.boolean(),
+  peak: z
+    .strictObject({
+      frequencyHz: z.number(),
+      amplitudeM: z.number(),
+      sampleFrequencyHz: z.number(),
+      sampleAmplitudeM: z.number(),
+      resolutionHz: z.number().positive(),
+      bracketed: z.boolean(),
+    })
+    .nullable()
+    .optional(),
 });
 
 export const ackSchema = z.strictObject({
@@ -214,6 +228,7 @@ export const runStatusSchema = z.strictObject({
   stiffnessNpm: z.number(),
   dampingKgPerS: z.number(),
   strokeM: z.number(),
+  immersionHalfRangeM: z.number(),
 });
 
 export const simEventSchema = z.discriminatedUnion("type", [
