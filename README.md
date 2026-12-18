@@ -44,6 +44,6 @@ Phase 3 adds uPlot charts, a manual reading table, CSV export, and an offline fr
 
 Every push to `main` runs `.github/workflows/deploy-pages.yml`: install, typecheck, test, build, then publish `apps/web/dist` to GitHub Pages. A failing test stops the deploy. It can also be started by hand from the Actions tab (Run workflow).
 
-The site is served at <https://m9nx.me/forced-damped-motion/> (the account's custom Pages domain; GitHub redirects the `m9nx.github.io` address there). Handbook pages have their own links, for example `…/forced-damped-motion/#/docs/benchmarks`.
+The site is served at <https://malakxll.github.io/forced-damped-motion/>. Handbook pages have their own links, for example `…/forced-damped-motion/#/docs/benchmarks`.
 
 The build uses relative asset paths (`base: "./"` in `apps/web/vite.config.ts`) and hash routing, so it works under the repository sub-path, at a custom domain, or from any static HTTP server without rewrites. One-time setting: repository Settings → Pages → Source: **GitHub Actions**.
