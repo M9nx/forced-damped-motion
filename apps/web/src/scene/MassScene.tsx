@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import type { SettlingStatus, SnapshotEvent } from "@forced-damped/contracts";
 import {
   interpolateMeters,
@@ -7,17 +7,30 @@ import {
   type SnapshotSample,
 } from "./interpolate";
 import { verticalSpringPaths } from "./parametricSpring";
+import { useLabStore } from "../state/labStore";
+import { sampleExtremes } from "./extremes";
 
 /** Fixed scale: 40 mm of motion is 240 px. Not a silent autoscale. */
 const PIXELS_PER_METER = 6000;
-const EQ_Y = 390;
+const EQ_Y = 520;
 const WHEEL_Y = 118;
 const CENTER_X = 230;
 const RULER_MIN_MM = -50;
 const RULER_MAX_MM = 50;
 const TANK_X = 96;
 const TANK_W = 268;
-const TANK_BOTTOM = 732;
+const TANK_BOTTOM = 890;
+const VIEW_W = 560;
+const VIEW_H = 910;
+/** Ruler column. */
+const RULER_X = 408;
+/** Magnifier: 5× the scene scale, so 0.1 mm ticks are 3 px apart. */
+const LOUPE_ZOOM = 5;
+const LOUPE_X = 470;
+const LOUPE_W = 84;
+const LOUPE_H = 230;
+const LOUPE_Y = EQ_Y - LOUPE_H / 2;
+const LOUPE_PX_PER_M = PIXELS_PER_METER * LOUPE_ZOOM;
 
 function wavePath(x0: number, x1: number, y: number, amplitude: number, waves: number): string {
   const steps = 32;
@@ -36,10 +49,105 @@ function waterBody(x: number, width: number, surfaceY: number, bottom: number): 
   return `${lip} L ${x + width - 4} ${bottom - 8} Q ${x + width / 2} ${bottom} ${x + 4} ${bottom - 8} Z`;
 }
 
-const RULER_MM = Array.from(
-  { length: RULER_MAX_MM - RULER_MIN_MM + 1 },
-  (_, index) => RULER_MIN_MM + index,
+/** Ruler graduations every 0.5 mm, in tenths of a millimetre to keep the arithmetic exact. */
+const RULER_TENTHS = Array.from(
+  { length: (RULER_MAX_MM - RULER_MIN_MM) * 2 + 1 },
+  (_, index) => RULER_MIN_MM * 10 + index * 5,
 );
+/** Magnifier graduations every 0.1 mm, in tenths of a millimetre. */
+const LOUPE_TENTHS = Array.from(
+  { length: (RULER_MAX_MM - RULER_MIN_MM) * 10 + 1 },
+  (_, index) => RULER_MIN_MM * 10 + index,
+);
+
+function rulerY(meters: number): number {
+  return EQ_Y + meters * PIXELS_PER_METER;
+}
+
+/** Ruler ticks: 10 mm long, 5 mm medium, 1 mm short, 0.5 mm shortest. Labels every 5 mm. */
+function RulerTicks() {
+  return (
+    <g aria-hidden="true">
+      {RULER_TENTHS.map((tenths) => {
+        const y = rulerY(tenths / 10000);
+        const length =
+          tenths % 100 === 0 ? 20 : tenths % 50 === 0 ? 14 : tenths % 10 === 0 ? 9 : 5;
+        return (
+          <g key={tenths}>
+            <line
+              className={tenths % 10 === 0 ? "ruler" : "ruler ruler-fine"}
+              x1={RULER_X}
+              x2={RULER_X + length}
+              y1={y}
+              y2={y}
+            />
+            {tenths % 50 === 0 ? (
+              <text
+                className={tenths % 100 === 0 ? "ruler-label" : "ruler-label ruler-label-minor"}
+                x={RULER_X + 24}
+                y={y + 4}
+              >
+                {tenths / 10}
+              </text>
+            ) : null}
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+/** The magnified tape. It is translated so the mass reading sits on the loupe hairline. */
+function LoupeTape() {
+  return (
+    <>
+      {LOUPE_TENTHS.map((tenths) => {
+        const y = (tenths / 10000) * LOUPE_PX_PER_M;
+        const length = tenths % 10 === 0 ? 22 : tenths % 5 === 0 ? 15 : 9;
+        return (
+          <g key={tenths}>
+            <line className="loupe-tick" x1={LOUPE_X} x2={LOUPE_X + length} y1={y} y2={y} />
+            {tenths % 10 === 0 ? (
+              <text className="loupe-label" x={LOUPE_X + 26} y={y + 4}>
+                {tenths / 10}
+              </text>
+            ) : null}
+          </g>
+        );
+      })}
+    </>
+  );
+}
+
+/**
+ * Highest and lowest mass positions in the last plot batch (solver samples, not frames),
+ * marked on the ruler like a pair of sliding pointers.
+ */
+function PeakMarkers() {
+  const samples = useLabStore((state) => state.plotSamples);
+  const extremes = useMemo(() => sampleExtremes(samples), [samples]);
+  if (!extremes) {
+    return null;
+  }
+  const top = rulerY(extremes.minM);
+  const bottom = rulerY(extremes.maxM);
+  return (
+    <g className="peak-markers" data-role="peak-markers">
+      <line className="peak-span" x1={RULER_X - 6} x2={RULER_X - 6} y1={top} y2={bottom} />
+      <polygon className="peak-marker" points={`${RULER_X - 1},${top} ${RULER_X - 11},${top - 5} ${RULER_X - 11},${top + 5}`} />
+      <polygon className="peak-marker" points={`${RULER_X - 1},${bottom} ${RULER_X - 11},${bottom - 5} ${RULER_X - 11},${bottom + 5}`} />
+      <text className="peak-label" x={RULER_X - 14} y={top - 6} textAnchor="end">
+        ↑ {(extremes.minM * 1000).toFixed(2)}
+      </text>
+      <text className="peak-label" x={RULER_X - 14} y={bottom + 14} textAnchor="end">
+        ↓ {(extremes.maxM * 1000).toFixed(2)}
+      </text>
+      <text className="peak-label peak-amplitude" x={LOUPE_X} y={LOUPE_Y + LOUPE_H + 36}>
+        A ≈ {(extremes.halfRangeM * 1000).toFixed(2)} mm
+      </text>
+    </g>
+  );
+}
 
 export interface SceneHandle {
   pushSnapshot(snapshot: SnapshotEvent): void;
@@ -49,6 +157,8 @@ interface MassSceneProps {
   playbackRate: number;
   strokeM: number;
   massKg: number;
+  /** Water band from the engine config. The surface is drawn where the mass top leaves it. */
+  immersionHalfRangeM: number;
 }
 
 export const MASS_PRESETS_G = [10, 20, 50, 100, 250] as const;
@@ -59,12 +169,12 @@ export function hangingMassSize(massKg: number): { width: number; height: number
   return { width, height: width * 1.08, hook: 22 };
 }
 
-function millimeters(meters: number): string {
-  return (meters * 1000).toFixed(1);
+function millimeters(meters: number, digits = 1): string {
+  return (meters * 1000).toFixed(digits);
 }
 
 export const MassScene = forwardRef<SceneHandle, MassSceneProps>(function MassScene(
-  { playbackRate, strokeM, massKg },
+  { playbackRate, strokeM, massKg, immersionHalfRangeM },
   ref,
 ) {
   const massRef = useRef<SVGRectElement>(null);
@@ -80,6 +190,8 @@ export const MassScene = forwardRef<SceneHandle, MassSceneProps>(function MassSc
   const flagsRef = useRef<HTMLParagraphElement>(null);
   const markerRef = useRef<SVGGElement>(null);
   const rulerReadRef = useRef<SVGTextElement>(null);
+  const loupeTapeRef = useRef<SVGGElement>(null);
+  const loupeReadRef = useRef<SVGTextElement>(null);
   const bufferRef = useRef<readonly SnapshotSample[]>([]);
   const countRef = useRef(0);
   const phaseRef = useRef(0);
@@ -159,7 +271,14 @@ export const MassScene = forwardRef<SceneHandle, MassSceneProps>(function MassSc
     springBack.setAttribute("d", springPaths.back);
     springFront.setAttribute("d", springPaths.front);
     marker.setAttribute("transform", `translate(0 ${massCenterY.toFixed(2)})`);
-    rulerRead.textContent = `${millimeters(massM)} mm`;
+    rulerRead.textContent = `${millimeters(massM, 2)} mm`;
+    loupeTapeRef.current?.setAttribute(
+      "transform",
+      `translate(0 ${(LOUPE_Y + LOUPE_H / 2 - massM * LOUPE_PX_PER_M).toFixed(2)})`,
+    );
+    if (loupeReadRef.current) {
+      loupeReadRef.current.textContent = `${millimeters(massM, 2)} mm`;
+    }
     string.setAttribute("x1", pinX.toFixed(2));
     string.setAttribute("y1", pinY.toFixed(2));
     string.setAttribute("x2", String(CENTER_X));
@@ -169,7 +288,7 @@ export const MassScene = forwardRef<SceneHandle, MassSceneProps>(function MassSc
     spoke.setAttribute("x2", pinX.toFixed(2));
     spoke.setAttribute("y2", pinY.toFixed(2));
     timeNode.textContent = newer.tSec.toFixed(3);
-    displacement.textContent = `Mass ${millimeters(massM)} mm down from equilibrium. Support ${millimeters(anchorM)} mm.`;
+    displacement.textContent = `Mass ${millimeters(massM, 2)} mm down from equilibrium. Support ${millimeters(anchorM, 2)} mm.`;
     const state = flagsState.current;
     const notes = [
       state.settling === "settled"
@@ -226,11 +345,16 @@ export const MassScene = forwardRef<SceneHandle, MassSceneProps>(function MassSc
 
   const restSize = hangingMassSize(massKg);
   const restMassTop = EQ_Y - restSize.height / 2;
-  const waterTop = EQ_Y - 36;
+  // The flag says the mass is under water while |x| <= band, so the surface sits where the top
+  // of the hanging mass is at x = -band. Raising the band raises the water in the drawing.
+  const surfaceY = EQ_Y - immersionHalfRangeM * PIXELS_PER_METER - restSize.height / 2;
+  const waterTop = surfaceY - 14;
+  const rulerTicks = useMemo(() => <RulerTicks />, []);
+  const loupeTape = useMemo(() => <LoupeTape />, []);
 
   return (
-    <figure className="apparatus">
-      <svg viewBox="0 0 560 760" role="img" aria-label="Motor, spring, mass, and water" data-motion="worker-snapshots">
+    <figure className="apparatus" data-tour="scene">
+      <svg viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} role="img" aria-label="Motor, spring, mass, and water" data-motion="worker-snapshots">
         <defs>
           <linearGradient id="mass-metal" x1="0" x2="1" y1="0" y2="0">
             <stop offset="0%" stopColor="#c8ced3" />
@@ -255,11 +379,14 @@ export const MassScene = forwardRef<SceneHandle, MassSceneProps>(function MassSc
             <stop offset="80%" stopColor="#ffffff" stopOpacity="0.02" />
             <stop offset="100%" stopColor="#d7eef2" stopOpacity="0.35" />
           </linearGradient>
+          <clipPath id="loupe-lens">
+            <rect x={LOUPE_X - 4} y={LOUPE_Y} width={LOUPE_W} height={LOUPE_H} rx="10" />
+          </clipPath>
           <clipPath id="below-surface">
             <rect x={TANK_X + 3} y={waterTop + 16} width={TANK_W - 6} height={TANK_BOTTOM - waterTop} />
           </clipPath>
         </defs>
-        <rect className="wall" x="0" y="0" width="560" height="760" />
+        <rect className="wall" x="0" y="0" width={VIEW_W} height={VIEW_H} />
         <rect className="beam" x="70" y="28" width="320" height="18" rx="3" />
         <rect className="motor" x="150" y="46" width="160" height="48" rx="8" />
         <circle className="wheel" cx={CENTER_X} cy={WHEEL_Y} r="34" />
@@ -288,36 +415,58 @@ export const MassScene = forwardRef<SceneHandle, MassSceneProps>(function MassSc
         <path className="water-sheen" d={wavePath(TANK_X + 10, TANK_X + TANK_W - 10, waterTop + 11, 2.2, 2.5)} />
         <path className="waterline" d={wavePath(TANK_X + 6, TANK_X + TANK_W - 6, waterTop + 14, 3.2, 2.5)} />
         <line className="equilibrium" x1="110" x2="350" y1={EQ_Y} y2={EQ_Y} />
+        {/* Tour frame around the ruler and magnifier. The magnifier's clipped tape is far
+            taller than what shows, so the group's own box cannot be used. */}
+        <rect
+          data-tour="ruler"
+          fill="none"
+          stroke="none"
+          x={RULER_X - 62}
+          y={rulerY(RULER_MIN_MM / 1000) - 26}
+          width={LOUPE_X + LOUPE_W + 8 - (RULER_X - 62)}
+          height={rulerY(RULER_MAX_MM / 1000) - rulerY(RULER_MIN_MM / 1000) + 40}
+        />
+        <g>
         <line
           className="ruler-spine"
-          x1="408"
-          y1={EQ_Y + (RULER_MIN_MM / 1000) * PIXELS_PER_METER}
-          x2="408"
-          y2={EQ_Y + (RULER_MAX_MM / 1000) * PIXELS_PER_METER}
+          x1={RULER_X}
+          y1={rulerY(RULER_MIN_MM / 1000)}
+          x2={RULER_X}
+          y2={rulerY(RULER_MAX_MM / 1000)}
         />
-        {RULER_MM.map((mm) => {
-          const y = EQ_Y + (mm / 1000) * PIXELS_PER_METER;
-          const major = mm % 10 === 0;
-          const mid = mm % 5 === 0;
-          return (
-            <g key={mm}>
-              <line className="ruler" x1="408" x2={major ? 428 : mid ? 420 : 414} y1={y} y2={y} />
-              {major ? (
-                <text className="ruler-label" x="432" y={y + 4}>
-                  {mm}
-                </text>
-              ) : null}
-            </g>
-          );
-        })}
-        <text className="ruler-label" x="408" y={EQ_Y + (RULER_MIN_MM / 1000) * PIXELS_PER_METER - 12}>
-          mm down, 1 mm ticks
+        {rulerTicks}
+        <text className="ruler-label" x={RULER_X} y={rulerY(RULER_MIN_MM / 1000) - 12}>
+          mm down, 0.5 mm ticks
         </text>
+        <PeakMarkers />
+        <g className="loupe" aria-hidden="true">
+          <rect className="loupe-glass" x={LOUPE_X - 4} y={LOUPE_Y} width={LOUPE_W} height={LOUPE_H} rx="10" />
+          <g clipPath="url(#loupe-lens)">
+            <g ref={loupeTapeRef} transform={`translate(0 ${LOUPE_Y + LOUPE_H / 2})`}>
+              {loupeTape}
+            </g>
+          </g>
+          <line
+            className="loupe-hairline"
+            x1={LOUPE_X - 4}
+            x2={LOUPE_X - 4 + LOUPE_W}
+            y1={LOUPE_Y + LOUPE_H / 2}
+            y2={LOUPE_Y + LOUPE_H / 2}
+          />
+          <rect className="loupe-rim" x={LOUPE_X - 4} y={LOUPE_Y} width={LOUPE_W} height={LOUPE_H} rx="10" />
+          <text className="loupe-caption" x={LOUPE_X - 4} y={LOUPE_Y - 8}>
+            5×, 0.1 mm
+          </text>
+          <text ref={loupeReadRef} className="loupe-read" x={LOUPE_X - 4} y={LOUPE_Y + LOUPE_H + 18}>
+            0.00 mm
+          </text>
+        </g>
+        </g>
         <g ref={markerRef} transform={`translate(0 ${EQ_Y})`}>
           <line className="ruler-guide" x1="338" x2="408" y1="0" y2="0" />
           <polygon className="ruler-marker" points="404,0 392,-6 392,6" />
           <text ref={rulerReadRef} className="ruler-label" x="300" y="-8">
-            0.0 mm
+            0.00 mm
           </text>
         </g>
         <rect
@@ -364,7 +513,7 @@ export const MassScene = forwardRef<SceneHandle, MassSceneProps>(function MassSc
           Simulation time <span ref={timeRef}>0.000</span> s
           {playbackRate === 1 ? "" : ` · slow motion ${playbackRate}×`}
         </p>
-        <p ref={displacementRef}>Mass 0.0 mm down from equilibrium. Support 5.0 mm.</p>
+        <p ref={displacementRef}>Mass 0.00 mm down from equilibrium. Support 5.00 mm.</p>
         <p ref={flagsRef} data-immersion="valid" data-geometry="valid">
           Still settling. Mass inside the water band. String taut.
         </p>
