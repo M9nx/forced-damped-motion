@@ -1,6 +1,8 @@
 export {
   chooseDt,
   dampingRatio,
+  DEFAULT_IMMERSION_HALF_RANGE_M,
+  MAX_IMMERSION_HALF_RANGE_M,
   MIN_STABLE_DT_SEC,
   naturalFrequencyHz,
   rejectConfig,
@@ -9,6 +11,7 @@ export {
 } from "./analysis";
 export type { OscillatorSpec } from "./analysis";
 export {
+  DEFAULT_SETTLE_WAIT_FACTOR,
   EQUILIBRIUM_SPRING_LENGTH_M,
   ForcedDampedExperiment,
   FULL_SUBMERSION_HALF_RANGE_M,
@@ -23,8 +26,23 @@ export type {
   MeasurementReading,
   PhysicsCommand,
 } from "./experiments/forced-damped/experiment";
-export { planSweep, runOfflineSweep } from "./experiments/forced-damped/sweep";
-export type { SweepPlan, SweepPoint } from "./experiments/forced-damped/sweep";
+export {
+  createSweepProbe,
+  estimatePeak,
+  MAX_SWEEP_POINTS,
+  MAX_SWEEP_REFINE,
+  planRefinement,
+  planSweep,
+  REFINE_DIVISIONS,
+  RESONANCE_SETTLE_WAIT_FACTOR,
+  runOfflineSweep,
+} from "./experiments/forced-damped/sweep";
+export type {
+  SweepBase,
+  SweepPeak,
+  SweepPlan,
+  SweepPoint,
+} from "./experiments/forced-damped/sweep";
 export { rk4Step } from "./integrators/rk4";
 export { SampleRing } from "./sample-ring";
 export type { SolverSample } from "./sample-ring";
@@ -38,6 +56,7 @@ export {
   PLOT_MAX_POINTS,
   PLOT_WINDOW_SEC,
   SNAPSHOT_PERIOD_SEC,
+  SWEEP_STEPS_PER_ADVANCE,
 } from "./session";
 export type { Session } from "./session";
 export {

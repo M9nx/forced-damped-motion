@@ -11,9 +11,20 @@ import type {
   SnapshotEvent,
   SweepProgressEvent,
 } from "@forced-damped/contracts";
-import { ForcedDampedExperiment } from "./experiments/forced-damped/experiment";
-import { planSweep, type SweepPlan } from "./experiments/forced-damped/sweep";
-import { rejectConfig, resolveSpec } from "./analysis";
+import {
+  ForcedDampedExperiment,
+  type MeasurementReading,
+} from "./experiments/forced-damped/experiment";
+import {
+  createSweepProbe,
+  estimatePeak,
+  planRefinement,
+  planSweep,
+  RESONANCE_SETTLE_WAIT_FACTOR,
+  type SweepBase,
+  type SweepPeak,
+  type SweepPoint,
+} from "./experiments/forced-damped/sweep";
 import { gramsToKilograms, UnitError } from "./units";
 
 export const COMMAND_BURST = 32;
@@ -26,7 +37,12 @@ export const PLOT_WINDOW_SEC = 2.5;
 export const PLOT_MAX_POINTS = 800;
 const MAX_STEPS_PER_ADVANCE = 400_000;
 const MAX_PLAYBACK_RATE = 8;
-const SWEEP_POINTS_PER_ADVANCE = 1;
+/**
+ * RK4 steps a sweep may take per host tick. A sweep point is integrated across as many ticks as
+ * it needs, so cancel and other commands are handled between slices instead of after a point
+ * that may need a minute of simulated time.
+ */
+export const SWEEP_STEPS_PER_ADVANCE = 20_000;
 
 export interface Session {
   handle(command: unknown): void;
@@ -42,20 +58,24 @@ interface MemoryEntry {
 interface ActiveSweep {
   commandId: string;
   runId: string;
-  plan: SweepPlan;
-  index: number;
+  signature: string;
+  base: SweepBase;
+  settleWaitFactor: number;
+  /** Frequencies of the level being measured. */
+  level: number[];
+  levelIndex: number;
+  levelPoints: SweepPoint[];
+  stepHz: number;
+  refineLeft: number;
+  bracketed: boolean;
+  /** Readings already measured at a frequency, reused when a finer level revisits it. */
+  cache: Map<number, MeasurementReading>;
+  probe: { experiment: ForcedDampedExperiment; frequencyHz: number; deadlineSec: number } | null;
+  completed: number;
+  total: number;
   lastFrequencyHz: number;
   lastAmplitudeM: number | null;
   lastSettled: boolean;
-  base: {
-    massKg: number;
-    stiffnessNpm: number;
-    dampingKgPerS: number;
-    strokeM: number;
-    frequencyMinHz: number;
-    frequencyMaxHz: number;
-  };
-  signature: string;
 }
 
 export function createSession(emit: (event: SimEvent) => void): Session {
@@ -172,6 +192,7 @@ export function createSession(emit: (event: SimEvent) => void): Session {
       stiffnessNpm: view.stiffnessNpm,
       dampingKgPerS: view.dampingKgPerS,
       strokeM: view.strokeM,
+      immersionHalfRangeM: view.immersionHalfRangeM,
     };
     emit(event);
   }
@@ -226,6 +247,7 @@ export function createSession(emit: (event: SimEvent) => void): Session {
     experimentBox.current = created;
     paused = true;
     playbackRate = 1;
+    activeSweep?.probe?.experiment.dispose();
     activeSweep = null;
     sweepCancelRequested = false;
     configRevision = 1;
@@ -266,25 +288,27 @@ export function createSession(emit: (event: SimEvent) => void): Session {
     emit(event);
   }
 
-  function finishSweep(cancelled: boolean): void {
+  function finishSweep(cancelled: boolean, peak: SweepPeak | null): void {
     const sweep = activeSweep;
     if (!sweep) {
       return;
     }
-    const lastIndex = Math.max(0, Math.min(sweep.index, sweep.plan.frequenciesHz.length) - 1);
+    sweep.probe?.experiment.dispose();
+    sweep.probe = null;
     const done: SweepProgressEvent = {
       protocolVersion: PROTOCOL_VERSION,
       type: "sweep.progress",
       commandId: sweep.commandId,
       runId: sweep.runId,
       configRevision,
-      index: lastIndex,
-      total: sweep.plan.frequenciesHz.length,
+      index: Math.max(0, sweep.completed - 1),
+      total: Math.max(1, sweep.total),
       frequencyHz: sweep.lastFrequencyHz,
       amplitudeM: sweep.lastAmplitudeM,
       settled: sweep.lastSettled,
       done: true,
       cancelled,
+      peak,
     };
     emit(done);
     ack(sweep.commandId, sweep.signature);
@@ -293,87 +317,119 @@ export function createSession(emit: (event: SimEvent) => void): Session {
     emitStatus(paused ? "paused" : "running");
   }
 
-  function processSweepPoints(): void {
-    if (!activeSweep) {
+  function abortSweep(code: ErrorCode, message: string): void {
+    const sweep = activeSweep;
+    if (!sweep) {
       return;
     }
-    let processed = 0;
-    while (activeSweep && processed < SWEEP_POINTS_PER_ADVANCE) {
-      if (sweepCancelRequested) {
-        finishSweep(true);
-        return;
-      }
+    sweep.probe?.experiment.dispose();
+    fail(sweep.commandId, sweep.signature, code, message);
+    activeSweep = null;
+    sweepCancelRequested = false;
+    emitStatus(paused ? "paused" : "running");
+  }
+
+  function recordSweepPoint(sweep: ActiveSweep, frequencyHz: number, reading: MeasurementReading): void {
+    sweep.cache.set(frequencyHz, reading);
+    sweep.levelPoints.push({ frequencyHz, reading });
+    emitMeasurement(sweep.commandId, sweep.runId, "simulated", {
+      frequencyHz,
+      amplitudeM: reading.amplitudeM,
+      offsetM: reading.offsetM,
+      settled: reading.settled,
+      settlingStatus: reading.settlingStatus,
+      timestamp: reading.timestamp,
+    });
+    sweep.lastFrequencyHz = frequencyHz;
+    sweep.lastAmplitudeM = reading.amplitudeM;
+    sweep.lastSettled = reading.settled;
+    const progress: SweepProgressEvent = {
+      protocolVersion: PROTOCOL_VERSION,
+      type: "sweep.progress",
+      commandId: sweep.commandId,
+      runId: sweep.runId,
+      configRevision,
+      index: sweep.completed,
+      total: sweep.total,
+      frequencyHz,
+      amplitudeM: reading.amplitudeM,
+      settled: reading.settled,
+      done: false,
+      cancelled: false,
+    };
+    emit(progress);
+    sweep.completed += 1;
+    sweep.levelIndex += 1;
+  }
+
+  /** Move to the next refinement level, or finish. Returns false when the sweep ended. */
+  function closeSweepLevel(sweep: ActiveSweep): boolean {
+    const refined =
+      sweep.refineLeft > 0
+        ? planRefinement(
+            sweep.levelPoints,
+            sweep.stepHz,
+            sweep.base.frequencyMinHz,
+            sweep.base.frequencyMaxHz,
+          )
+        : null;
+    if (!refined || refined.plan.frequenciesHz.length === 0) {
+      finishSweep(false, estimatePeak(sweep.levelPoints, sweep.stepHz, sweep.bracketed));
+      return false;
+    }
+    sweep.bracketed = sweep.bracketed && refined.bracketed;
+    sweep.refineLeft -= 1;
+    sweep.stepHz = refined.stepHz;
+    sweep.level = refined.plan.frequenciesHz;
+    sweep.levelIndex = 0;
+    sweep.levelPoints = [];
+    sweep.total += sweep.level.length;
+    return true;
+  }
+
+  function processSweep(): void {
+    let budget = SWEEP_STEPS_PER_ADVANCE;
+    while (activeSweep && budget > 0) {
       const sweep = activeSweep;
-      if (sweep.index >= sweep.plan.frequenciesHz.length) {
-        finishSweep(false);
+      if (sweepCancelRequested) {
+        finishSweep(true, null);
         return;
       }
-      const frequencyHz = sweep.plan.frequenciesHz[sweep.index];
-      if (frequencyHz === undefined) {
-        sweep.index += 1;
-        continue;
+      if (!sweep.probe) {
+        if (sweep.levelIndex >= sweep.level.length) {
+          if (!closeSweepLevel(sweep)) {
+            return;
+          }
+          continue;
+        }
+        const frequencyHz = sweep.level[sweep.levelIndex];
+        if (frequencyHz === undefined) {
+          sweep.levelIndex += 1;
+          continue;
+        }
+        const known = sweep.cache.get(frequencyHz);
+        if (known) {
+          recordSweepPoint(sweep, frequencyHz, known);
+          continue;
+        }
+        const created = createSweepProbe(sweep.base, frequencyHz, sweep.settleWaitFactor);
+        if (!created.ok) {
+          abortSweep("invalid_config", created.message);
+          return;
+        }
+        sweep.probe = {
+          experiment: created.probe,
+          frequencyHz,
+          deadlineSec: created.deadlineSec,
+        };
       }
-      const config = {
-        massKg: sweep.base.massKg,
-        stiffnessNpm: sweep.base.stiffnessNpm,
-        dampingKgPerS: sweep.base.dampingKgPerS,
-        strokeM: sweep.base.strokeM,
-        frequencyHz,
-        frequencyMinHz: sweep.base.frequencyMinHz,
-        frequencyMaxHz: sweep.base.frequencyMaxHz,
-      };
-      const spec = resolveSpec(config);
-      const problem = rejectConfig(spec);
-      if (problem) {
-        fail(sweep.commandId, sweep.signature, "invalid_config", problem);
-        activeSweep = null;
-        sweepCancelRequested = false;
-        return;
-      }
-      const probe = new ForcedDampedExperiment();
-      const started = probe.initialize(config);
-      if (!started.ok) {
-        fail(sweep.commandId, sweep.signature, "invalid_config", started.message);
-        probe.dispose();
-        activeSweep = null;
-        sweepCancelRequested = false;
-        return;
-      }
-      const wait = spec.dampingKgPerS > 0 ? (10 * spec.massKg) / spec.dampingKgPerS : 0;
-      const periodBudget = frequencyHz > 0 ? 8 / frequencyHz : 1;
-      const reading = probe.settleOffline(Math.max(wait + periodBudget, 1));
-      emitMeasurement(sweep.commandId, sweep.runId, "simulated", {
-        frequencyHz,
-        amplitudeM: reading.amplitudeM,
-        offsetM: reading.offsetM,
-        settled: reading.settled,
-        settlingStatus: reading.settlingStatus,
-        timestamp: reading.timestamp,
-      });
-      sweep.lastFrequencyHz = frequencyHz;
-      sweep.lastAmplitudeM = reading.amplitudeM;
-      sweep.lastSettled = reading.settled;
-      const progress: SweepProgressEvent = {
-        protocolVersion: PROTOCOL_VERSION,
-        type: "sweep.progress",
-        commandId: sweep.commandId,
-        runId: sweep.runId,
-        configRevision,
-        index: sweep.index,
-        total: sweep.plan.frequenciesHz.length,
-        frequencyHz,
-        amplitudeM: reading.amplitudeM,
-        settled: reading.settled,
-        done: false,
-        cancelled: false,
-      };
-      emit(progress);
-      probe.dispose();
-      sweep.index += 1;
-      processed += 1;
-      if (sweep.index >= sweep.plan.frequenciesHz.length) {
-        finishSweep(false);
-        return;
+      const probe = sweep.probe;
+      const progress = probe.experiment.advanceSettle(probe.deadlineSec, budget);
+      budget -= Math.max(1, progress.steps);
+      if (progress.done) {
+        probe.experiment.dispose();
+        sweep.probe = null;
+        recordSweepPoint(sweep, probe.frequencyHz, progress.reading);
       }
     }
   }
@@ -401,7 +457,8 @@ export function createSession(emit: (event: SimEvent) => void): Session {
           patch.stiffnessNpm !== undefined ||
           patch.dampingKgPerS !== undefined ||
           patch.strokeM !== undefined ||
-          patch.frequencyHz !== undefined;
+          patch.frequencyHz !== undefined ||
+          patch.immersionHalfRangeM !== undefined;
         if (!hasField) {
           fail(command.commandId, signature, "invalid_command", "config.patch needs at least one field");
           return;
@@ -538,14 +595,11 @@ export function createSession(emit: (event: SimEvent) => void): Session {
           fail(command.commandId, signature, "invalid_config", planned.message);
           return;
         }
+        const refine = command.refine ?? 0;
         activeSweep = {
           commandId: command.commandId,
           runId: activeRunId,
-          plan: planned.plan,
-          index: 0,
-          lastFrequencyHz: command.frequencyStartHz,
-          lastAmplitudeM: null,
-          lastSettled: false,
+          signature,
           base: {
             massKg: view.massKg,
             stiffnessNpm: view.stiffnessNpm,
@@ -553,13 +607,29 @@ export function createSession(emit: (event: SimEvent) => void): Session {
             strokeM: view.strokeM,
             frequencyMinHz: view.frequencyMinHz,
             frequencyMaxHz: view.frequencyMaxHz,
+            immersionHalfRangeM: view.immersionHalfRangeM,
           },
-          signature,
+          // Sweep points are compared with each other and with the formula curve, so every sweep
+          // waits 20 m/b (transient e^-10) rather than the 10 m/b a live reading needs.
+          settleWaitFactor: RESONANCE_SETTLE_WAIT_FACTOR,
+          level: planned.plan.frequenciesHz,
+          levelIndex: 0,
+          levelPoints: [],
+          stepHz: command.stepHz,
+          refineLeft: refine,
+          bracketed: true,
+          cache: new Map(),
+          probe: null,
+          completed: 0,
+          total: planned.plan.frequenciesHz.length,
+          lastFrequencyHz: command.frequencyStartHz,
+          lastAmplitudeM: null,
+          lastSettled: false,
         };
         sweepCancelRequested = false;
         paused = true;
         emitStatus("paused");
-        processSweepPoints();
+        processSweep();
         return;
       }
       case "sweep.cancel": {
@@ -628,7 +698,7 @@ export function createSession(emit: (event: SimEvent) => void): Session {
       }
       tokens = Math.min(COMMAND_BURST, tokens + hostDtSeconds * COMMAND_REFILL_PER_SEC);
       if (activeSweep) {
-        processSweepPoints();
+        processSweep();
         return;
       }
       const experiment = experimentBox.current;
@@ -665,6 +735,7 @@ export function createSession(emit: (event: SimEvent) => void): Session {
     dispose(): void {
       disposed = true;
       sweepCancelRequested = true;
+      activeSweep?.probe?.experiment.dispose();
       activeSweep = null;
       experimentBox.current?.dispose();
       experimentBox.current = null;
