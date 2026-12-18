@@ -4,6 +4,7 @@ import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { configKeyOf } from "../measurements/types";
 import { useLabStore } from "../state/labStore";
+import { savePlotPng } from "./exportPng";
 import { usePlotFrame } from "./usePlotFrame";
 
 function peakWindow(peakHz: number | null, frequencies: number[]): { min: number; max: number } {
@@ -63,6 +64,7 @@ export function ResonanceChart() {
   const stiffnessNpm = useLabStore((state) => state.stiffnessNpm);
   const dampingKgPerS = useLabStore((state) => state.dampingKgPerS);
   const strokeM = useLabStore((state) => state.strokeM);
+  const resonance = useLabStore((state) => state.resonance);
 
   const activeKey = configKeyOf({ massKg, stiffnessNpm, dampingKgPerS, strokeM });
   const group = useMemo(
@@ -70,6 +72,10 @@ export function ResonanceChart() {
     [readings, activeKey],
   );
   const peakHz = resonancePeakHz(massKg, stiffnessNpm, dampingKgPerS);
+  const measuredPeak =
+    resonance && resonance.configKey === activeKey && resonance.peak?.bracketed
+      ? resonance.peak
+      : null;
   const windowHz = useMemo(
     () => peakWindow(peakHz, group.map((row) => row.frequencyHz)),
     [group, peakHz],
@@ -137,6 +143,12 @@ export function ResonanceChart() {
             width: 0,
             points: { show: true, size: 8, stroke: "#8a3b32", fill: "#f7fbfb" },
           },
+          {
+            label: "measured peak (mm)",
+            stroke: "#b3261e",
+            width: 0,
+            points: { show: true, size: 16, width: 2.5, stroke: "#b3261e", fill: "#f7fbfb" },
+          },
         ],
         axes: [
           {
@@ -159,7 +171,7 @@ export function ResonanceChart() {
           },
         ],
       },
-      [[], [], [], [], []],
+      [[], [], [], [], [], []],
       host,
     );
     plotRef.current = plot;
@@ -188,6 +200,7 @@ export function ResonanceChart() {
       ...simulated.map((row) => row.frequencyHz),
       ...manual.map((row) => row.frequencyHz),
       ...theoreticalPts.map((row) => row.frequencyHz),
+      ...(measuredPeak ? [measuredPeak.frequencyHz] : []),
     ];
     const uniqueX = [...new Set(xs)].sort((left, right) => left - right);
     const theoryY = uniqueX.map((frequency) => {
@@ -214,8 +227,11 @@ export function ResonanceChart() {
       const hit = theoreticalPts.find((row) => row.frequencyHz === frequency);
       return hit?.amplitudeM === null || hit === undefined ? null : hit.amplitudeM * 1000;
     });
-    plot.setData([uniqueX, theoryY, simulatedY, manualY, theoreticalY]);
-  }, [group, theory, massKg, stiffnessNpm, dampingKgPerS, strokeM]);
+    const peakY = uniqueX.map((frequency) =>
+      measuredPeak && frequency === measuredPeak.frequencyHz ? measuredPeak.amplitudeM * 1000 : null,
+    );
+    plot.setData([uniqueX, theoryY, simulatedY, manualY, theoreticalY, peakY]);
+  }, [group, theory, measuredPeak, massKg, stiffnessNpm, dampingKgPerS, strokeM]);
 
   const maxSim = group
     .filter((row) => row.source === "simulated" && row.settled && row.amplitudeM !== null)
@@ -229,17 +245,38 @@ export function ResonanceChart() {
       return best;
     }, null);
 
+  const caption = `Amplitude vs frequency · m ${(massKg * 1000).toPrecision(4)} g, k ${stiffnessNpm} N/m, b ${dampingKgPerS} kg/s, Y ${(strokeM * 1000).toPrecision(3)} mm`;
+
   return (
-    <section className="chart-panel" aria-label="Resonance curve">
+    <section className="chart-panel" aria-label="Resonance curve" data-tour="resonance-chart">
       <header className="chart-heading">
-        <h2>Amplitude near resonance</h2>
+        <h2>Amplitude vs frequency</h2>
         <p>
-          {peakHz === null ? "No peak" : `fr ${peakHz.toFixed(3)} Hz`}
-          {maxSim ? ` · settled max ${maxSim.frequencyHz.toFixed(2)} Hz` : ""}
-          {` · ${windowHz.min.toFixed(2)}–${windowHz.max.toFixed(2)} Hz`}
+          {measuredPeak
+            ? `measured fr ${measuredPeak.frequencyHz.toFixed(4)} Hz, Amax ${(measuredPeak.amplitudeM * 1000).toFixed(2)} mm`
+            : maxSim
+              ? `highest settled reading at ${maxSim.frequencyHz.toFixed(2)} Hz`
+              : peakHz === null
+                ? "formula: no peak"
+                : `formula fr ${peakHz.toFixed(3)} Hz`}
           <span className="cursor-readout">{cursorText}</span>
         </p>
+        <button
+          type="button"
+          className="icon"
+          onClick={() => plotRef.current && savePlotPng(plotRef.current, "resonance-curve", caption)}
+        >
+          PNG
+        </button>
       </header>
+      <ul className="chart-legend" aria-label="Legend">
+        <li><span className="key key-line" /> formula A(f)</li>
+        <li><span className="key key-dot" data-series="simulated" /> simulated</li>
+        <li><span className="key key-dot" data-series="manual" /> manual</li>
+        <li><span className="key key-ring" data-series="formula" /> formula point</li>
+        <li><span className="key key-ring big" data-series="peak" /> measured peak</li>
+        <li className="legend-note">This setup only · {windowHz.min.toFixed(2)}–{windowHz.max.toFixed(2)} Hz</li>
+      </ul>
       <div className="chart-host" ref={hostRef} />
     </section>
   );

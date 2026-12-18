@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { useLabStore } from "../state/labStore";
+import { savePlotPng } from "./exportPng";
 import { usePlotFrame } from "./usePlotFrame";
 
 const AXIS = {
@@ -102,14 +103,24 @@ export function TimeSeriesChart() {
   }, [samples]);
 
   return (
-    <section className="chart-panel" aria-label="Time series">
+    <section className="chart-panel" aria-label="Time series" data-tour="motion-chart">
       <header className="chart-heading">
-        <h2>Last 2.5 s</h2>
+        <h2>Motion, last 2.5 s</h2>
         <p>
-          <span className="swatch swatch-mass" /> mass
-          <span className="swatch swatch-support" /> support
+          <span className="swatch swatch-mass" /> mass x
+          <span className="swatch swatch-support" /> support q
           <span className="cursor-readout">{cursorText}</span>
         </p>
+        <button
+          type="button"
+          className="icon"
+          onClick={() =>
+            plotRef.current &&
+            savePlotPng(plotRef.current, "motion", "Mass x and support q (mm, down positive) vs simulated time (s)")
+          }
+        >
+          PNG
+        </button>
       </header>
       <div className="chart-host" ref={hostRef} />
     </section>
