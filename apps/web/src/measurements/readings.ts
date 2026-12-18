@@ -6,6 +6,7 @@ export function upsertReading(rows: LabReading[], next: LabReading): LabReading[
   const index = rows.findIndex(
     (row) =>
       row.source === next.source &&
+      row.method === next.method &&
       row.configKey === next.configKey &&
       Math.abs(row.frequencyHz - next.frequencyHz) < SAME_FREQUENCY_HZ,
   );

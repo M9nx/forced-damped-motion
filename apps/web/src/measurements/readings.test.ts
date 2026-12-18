@@ -9,7 +9,10 @@ function row(overrides: Partial<LabReading>): LabReading {
     amplitudeM: 0.01,
     offsetM: 0,
     source: "simulated",
+    method: "measure",
     settled: true,
+    simTimeSec: 3.2,
+    recordedAt: "2026-12-18T10:00:00.000Z",
     configKey: "same",
     massKg: 0.01,
     stiffnessNpm: 10,
@@ -36,5 +39,12 @@ describe("upsertReading", () => {
     const manual = row({ id: "m", source: "manual" });
     const other = row({ id: "o", frequencyHz: 6, amplitudeM: 0.02 });
     expect(upsertReading([simulated, manual], other)).toHaveLength(3);
+  });
+
+  it("keeps a live reading when a sweep measures the same frequency", () => {
+    const live = row({ id: "live", method: "measure" });
+    const swept = row({ id: "swept", method: "sweep", amplitudeM: 0.0394 });
+    const rows = upsertReading([live], swept);
+    expect(rows.map((entry) => entry.id)).toEqual(["live", "swept"]);
   });
 });

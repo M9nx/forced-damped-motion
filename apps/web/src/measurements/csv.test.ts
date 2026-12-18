@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readingsToCsv } from "./csv";
+import { escapeCell, readingsToCsv } from "./csv";
 import type { LabReading } from "./types";
 
 describe("readingsToCsv", () => {
@@ -10,7 +10,10 @@ describe("readingsToCsv", () => {
       amplitudeM: 0.01,
       offsetM: 0,
       source: "simulated",
+      method: "measure",
       settled: true,
+      simTimeSec: 3.2,
+      recordedAt: "2026-12-18T10:00:00.000Z",
       configKey: "a|b|c|d",
       massKg: 0.01,
       stiffnessNpm: 10,
@@ -26,5 +29,17 @@ describe("readingsToCsv", () => {
     expect(csv).toContain("simulated");
     expect(csv).toContain("true");
     expect(csv).toContain('"settled, ""provisional"""');
+  });
+
+  it("records how and when each reading was taken", () => {
+    const csv = readingsToCsv([]);
+    expect(csv.split("\n")[0]).toContain("method,settled,sim_time_s,recorded_at");
+  });
+
+  it("keeps free text from running as a spreadsheet formula", () => {
+    expect(escapeCell("=1+1")).toBe("'=1+1");
+    expect(escapeCell("-3 mm, low")).toBe(`"'-3 mm, low"`);
+    expect(escapeCell("line\rbreak")).toBe('"line\rbreak"');
+    expect(escapeCell("plain")).toBe("plain");
   });
 });

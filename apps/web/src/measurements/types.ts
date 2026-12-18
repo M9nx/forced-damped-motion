@@ -1,12 +1,20 @@
 export type ReadingSource = "manual" | "simulated" | "theoretical";
 
+/** How a reading was taken, for the table and the CSV. */
+export type ReadingMethod = "measure" | "sweep" | "fr search" | "formula" | "manual";
+
 export interface LabReading {
   id: string;
   frequencyHz: number;
   amplitudeM: number | null;
   offsetM: number | null;
   source: ReadingSource;
+  method: ReadingMethod;
   settled: boolean;
+  /** Simulated time of the reading (s), or null for a manual row. */
+  simTimeSec: number | null;
+  /** Wall-clock time the row was recorded, ISO 8601. */
+  recordedAt: string;
   configKey: string;
   massKg: number;
   stiffnessNpm: number;
