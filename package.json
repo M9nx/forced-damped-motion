@@ -11,7 +11,8 @@
     "dev": "pnpm --filter @forced-damped/web dev",
     "build": "pnpm -r --if-present build",
     "test": "pnpm -r --if-present test",
-    "typecheck": "pnpm -r --if-present typecheck"
+    "typecheck": "pnpm -r --if-present typecheck",
+    "bench": "pnpm --filter @forced-damped/engine bench"
   },
   "devDependencies": {
     "typescript": "5.9.3"
