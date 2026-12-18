@@ -27,6 +27,7 @@ function specFrom(config: InitConfig): OscillatorSpec {
     frequencyHz: config.frequencyHz,
     frequencyMinHz: config.frequencyMinHz ?? 0,
     frequencyMaxHz: config.frequencyMaxHz ?? 50,
+    immersionHalfRangeM: config.immersionHalfRangeM ?? 0.05,
   };
 }
 
